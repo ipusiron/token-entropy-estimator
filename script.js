@@ -259,27 +259,27 @@
     renderBatchChart(r);
   }
 
+  let batchTimer = null;
   function analyzeBatch() {
+    clearTimeout(batchTimer);
     state.batchResult = TE.batchAnalyze(state.batch);
     renderBatch();
   }
 
   function bindBatch() {
     const box = $('batch');
-    let timer = null;
-    const later = () => {
-      clearTimeout(timer);
-      timer = setTimeout(analyzeBatch, 200);
-    };
-    box.addEventListener('input', (e) => {
+    const update = (e) => {
+      clearTimeout(batchTimer);
+      if (state.batchResult) {
+        state.batchResult = null;
+        renderBatch();
+      }
       if (e.isComposing) return;
       state.batch = box.value;
-      later();
-    });
-    box.addEventListener('compositionend', () => {
-      state.batch = box.value;
-      later();
-    });
+      batchTimer = setTimeout(analyzeBatch, 200);
+    };
+    box.addEventListener('input', update);
+    box.addEventListener('compositionend', update);
     $('batchClear').addEventListener('click', () => {
       box.value = '';
       state.batch = '';
@@ -341,22 +341,40 @@
     $('genStatus').textContent = t(key, vars);
   }
 
+  // 条件変更・再生成・タブ移動後に、古いコピーの完了通知で表示やフォーカスを変えない。
+  let copyRequest = 0;
+  function setGenerated(value) {
+    copyRequest++;
+    $('genOutput').value = value;
+    $('genCopy').disabled = !value;
+    $('genToResult').disabled = !value;
+    state.genStatus = null;
+    $('genStatus').textContent = '';
+  }
+
   function bindGen() {
     renderGenControls();
-    $('genAlphabet').addEventListener('change', renderGenInfo);
-    $('genBits').addEventListener('change', renderGenInfo);
+    setGenerated('');
+    const change = () => {
+      setGenerated('');
+      renderGenInfo();
+    };
+    $('genAlphabet').addEventListener('change', change);
+    $('genBits').addEventListener('change', change);
     $('genMake').addEventListener('click', () => {
       const { id, length } = genSettings();
-      $('genOutput').value = TE.generate(id, length, cryptoBytes);
+      setGenerated(TE.generate(id, length, cryptoBytes));
       say('gen.made', { n: length });
     });
     $('genCopy').addEventListener('click', async () => {
       const v = $('genOutput').value;
       if (!v) return;
+      const request = ++copyRequest;
       try {
         await navigator.clipboard.writeText(v);
-        say('gen.copied');
+        if (request === copyRequest) say('gen.copied');
       } catch (e) {
+        if (request !== copyRequest) return;
         $('genOutput').select();
         say('gen.copyFailed');
       }
@@ -389,7 +407,9 @@
 
   function initTabs() {
     const TT = globalThis.TokenTabs;
-    tabs = TT.init(document.querySelector('.tabs'));
+    tabs = TT.init(document.querySelector('.tabs'), (name) => {
+      if (name !== 'make') copyRequest++;
+    });
     const first = TT.fromUrl(location.search, location.hash);
     if (first) tabs.select(first);
   }
