@@ -1,8 +1,87 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import { read } from './load.js';
 
 const html = read('index.html');
+
+// 計算・コピー・時計だけをダミーにして、「作る」「まとめて比べる」のイベントを動かす。
+function exerciseInputs() {
+  const nodes = new Map(), pending = [];
+  const node = (id) => {
+    if (!nodes.has(id)) nodes.set(id, {
+      addEventListener(event, handler) { this[event] = handler; },
+      select() { this.selected = true; },
+      focus() {}, replaceChildren() {}
+    });
+    return nodes.get(id);
+  };
+  const ui = {
+    document: { getElementById: node, querySelectorAll: () => [] },
+    navigator: { clipboard: { writeText: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) } },
+    TokenEntropy: { generate: () => 'dummy', batchAnalyze: (text) => ({ count: 0, text }) },
+    TokenMessages: { t: (key) => key },
+    setTimeout(fn) { ui.timer = fn; return fn; },
+    clearTimeout(fn) { if (ui.timer === fn) ui.timer = null; }
+  };
+  const src = read('script.js');
+  vm.runInNewContext(src.slice(0, src.indexOf('  initLanguage();')) + [
+    'renderGenControls = renderGenInfo = () => {};',
+    'genSettings = () => ({ id: "dummy", length: 5 });',
+    'globalThis.state = state; bindGen(); bindBatch(); })();'
+  ].join('\n'), ui);
+  return { ui, node, pending };
+}
+
+test('生成条件を変えると古い出力のコピー・転送が無効になり、遅れたコピー失敗で新しい値を選択しない', async () => {
+  const { node, pending } = exerciseInputs();
+  for (const id of ['genAlphabet', 'genBits']) {
+    node('genMake').click();
+    assert.equal(node('genCopy').disabled, false);
+    const request = node('genCopy').click();
+    node(id).change();
+    assert.equal(node('genOutput').value, '');
+    assert.equal(node('genStatus').textContent, '');
+    assert.ok(node('genCopy').disabled && node('genToResult').disabled);
+    node('genMake').click();
+    pending.shift().reject(new Error('denied'));
+    await request;
+    assert.equal(node('genStatus').textContent, 'gen.made');
+    assert.ok(!node('genOutput').selected);
+  }
+});
+
+test('連続コピーでは最新の操作だけを通知する', async () => {
+  const { node, pending } = exerciseInputs();
+  node('genMake').click();
+  const first = node('genCopy').click(), last = node('genCopy').click();
+  pending[1].resolve();
+  await last;
+  pending[0].reject(new Error('denied'));
+  await first;
+  assert.equal(node('genStatus').textContent, 'gen.copied');
+  assert.ok(!node('genOutput').selected);
+});
+
+test('一括入力の編集ですぐに前の結果を消し、変換中は保留し、クリアで再解析の予約を取り消す', () => {
+  const { ui, node } = exerciseInputs();
+  const box = node('batch');
+  ui.state.batchResult = { count: 3 };
+  box.value = 'AA';
+  box.input({});
+  assert.equal(node('batchCount').textContent, '—');
+  assert.ok(ui.timer);
+  box.input({ isComposing: true });
+  assert.equal(ui.timer, null);
+  box.value = 'BB';
+  box.compositionend({});
+  ui.timer();
+  assert.equal(ui.state.batchResult.text, 'BB');
+  box.input({});
+  node('batchClear').click();
+  assert.equal(ui.timer, null);
+  assert.equal(ui.state.batchResult.text, '');
+});
 
 test('CSP: インラインのスクリプト・スタイルを許さず、外部へつながない。meta で効かない指定は書かない', () => {
   const m = html.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/);
